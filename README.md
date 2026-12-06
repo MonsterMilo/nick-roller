@@ -7,7 +7,7 @@ It asks Hypixel for a random name (`/nick help setrandom`) every couple of secon
 from the book Hypixel opens, and checks it against your filters. When one matches, it asks you
 first (Claim / Skip buttons in chat) or claims it right away (`/nick actuallyset`).
 
-You need a rank that can use `/nick` on Hypixel, and you have to be in a lobby.
+You need a rank that can use `/nick` on Hypixel (MVP++ or YouTube), and you have to be in a lobby.
 
 ## Install
 
@@ -21,13 +21,15 @@ You need a rank that can use `/nick` on Hypixel, and you have to be in a lobby.
 | Command | What it does |
 |---|---|
 | `/nickroll` | Starts rolling, or stops it |
+| `/nickroll stop` | Stops rolling |
 | `/nickroll status` | Rolls so far, the last name and which filters are on |
 | `/nickroll test <name>` | Says whether a name would be claimed, and why |
 | `/nickroll history` | The names you claimed |
 | `/nickroll claim`, `/nickroll skip` | The same as the Claim and Skip buttons |
 
-It stops when it claims a name, when you change server or disconnect, after its roll limit, or after
-three failed rolls in a row. A name waiting for Claim or Skip waits until you click one (changing
+It stops when it claims a name, when you change server or disconnect, after its roll limit, after
+three failed rolls in a row, or after Hypixel asks it to slow down five times (it waits longer
+after each). A name waiting for Claim or Skip waits until you click one (changing
 server or disconnecting drops it).
 
 ## Settings
@@ -36,7 +38,7 @@ server or disconnecting drops it).
 
 - Ask first (on): asks before claiming, with Claim and Skip buttons
 - Seconds between rolls (2)
-- Stop after (500 rolls)
+- Rolls before stopping (500)
 - Hide the book (on): hides Hypixel's book and its "Please wait" lines while rolling
 
 **Filters** (a name passes when any filter that's on matches it, and none of the Never words is in it)

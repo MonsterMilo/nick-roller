@@ -80,10 +80,31 @@ say "/nickroll"
 wait_sent 8 "$ROLL"
 flag book "$(nickbook Yeeet)"
 wait_for "$O" "SERVER GOT C01PacketChatMessage /nick actuallyset Yeeet respawn"
-wait_for "$O" "Hypixel didn't confirm §.Yeeet"
-# stop by hand
+wait_for "$O" "Couldn.t confirm §.Yeeet"
+# Hypixel confirms with its closing book; /nickroll while claiming is refused
 say "/nickroll"
 wait_sent 9 "$ROLL"
+flag book "$(nickbook Wooow)"
+wait_for "$O" "SERVER GOT C01PacketChatMessage /nick actuallyset Wooow respawn"
+say "/nickroll"
+wait_for "$O" "Claiming Wooow, wait a moment"
+[ "$(sent "$ROLL")" = 9 ] || fail "rolled while claiming"
+flag book '{"text":"","extra":["You have finished setting up your nickname!\n\nYou are now nicked as ",{"text":"Wooow","bold":true},"."]}'
+wait_for "$O" "Nicked as §.Wooow§7 after"
+# Hypixel says slow down: it waits longer before the next roll
+say "/nickroll"
+wait_sent 10 "$ROLL"
+flag system "You are sending commands too fast! Please slow down."
+sleep 1.5
+[ "$(sent "$ROLL")" = 10 ] || fail "didn't wait longer after a slow down"
+wait_sent 11 "$ROLL"
+say "/nickroll status"
+wait_for "$O" "Last problem: §cYou are sending commands too fast"
+say "/nickroll"
+wait_for "$O" "Nick Roller stopped after"
+# stop by hand
+say "/nickroll"
+wait_sent 12 "$ROLL"
 say "/nickroll"
 wait_for "$O" "Nick Roller stopped after"
 grep -q "ERROR.*nick-roller\|Exception.*nickroller" "$L" && fail "errors: $(grep -n 'nick-roller\|nickroller' "$L" | tail -5)"

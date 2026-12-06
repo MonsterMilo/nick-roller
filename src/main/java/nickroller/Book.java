@@ -10,8 +10,8 @@ import prism.api.json.Json;
 /**
  * Reads Hypixel's nick book: the name it offers and the command its "use this name" button runs.
  * Each page is a JSON text component. The button's click runs {@code /nick actuallyset <name> ...},
- * which names the offer exactly; without one, the name is the first piece of text (a text component,
- * or a line of it) that is a whole name on its own, as NickBot reads it.
+ * which names the offer exactly; without one, in a book that says it made a random name, the name is the
+ * first piece of text (a text component, or a line of it) that is a whole name on its own, as NickBot reads it.
  */
 final class Book {
     /** What a book offers: the name, and the command that claims it. */
@@ -53,6 +53,8 @@ final class Book {
                 return new Offer(w[2], c.trim());
             }
         }
+        // no button: only a book that says it made a random name (not the rank or skin pages)
+        if (!plain(String.join(" ", texts)).toLowerCase(Locale.ROOT).contains("random")) return null;
         for (String text : texts) {
             // a whole piece only: "We've generated a random username for you" holds no name
             for (String line : plain(text).split("\n")) {
@@ -63,6 +65,26 @@ final class Book {
             }
         }
         return null;
+    }
+
+    private static final java.util.regex.Pattern NICKED_AS = java.util.regex.Pattern.compile("nicked as (?:§.)*([A-Za-z0-9_]{1,16})\\b");
+
+    /** The name in Hypixel's "You are now nicked as NAME" book, or null. */
+    static String nickedAs(List<String> pages) {
+        if (pages == null) return null;
+        List<String> texts = new ArrayList<>(), clicks = new ArrayList<>();
+        for (String page : pages) {
+            if (page == null) continue;
+            String t = page.trim();
+            try {
+                if (t.startsWith("{") || t.startsWith("[") || t.startsWith("\"")) walk(Json.parse(t), texts, clicks);
+                else texts.add(t);
+            } catch (RuntimeException e) {
+                texts.add(t);
+            }
+        }
+        java.util.regex.Matcher m = NICKED_AS.matcher(plain(String.join("", texts)).replaceAll("\\s+", " "));
+        return m.find() ? m.group(1) : null;
     }
 
     /** Words of the book's own text, never offered as names when there's no button to go by. */
