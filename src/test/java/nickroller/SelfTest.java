@@ -119,7 +119,14 @@ public final class SelfTest {
             fail("an actuallyset button without a name");
         if (Book.read(Collections.<String>emptyList()) != null || Book.read(null) != null) fail("no pages");
         if (Book.read(Collections.singletonList("{broken json")) != null) fail("broken JSON");
-        checks += 8;
+                // the rank page (no button, no "random"): no name, never "DEFAULT"
+        if (Book.read(Collections.singletonList("{\"text\":\"Choose a rank:\\n\\nDEFAULT\\nVIP\\nMVP\"}")) != null) fail("rank page read as a name");
+        // the closing book confirms the claim
+        String done = "{\"text\":\"\",\"extra\":[\"You have finished setting up your nickname!\\n\\nYou are now nicked as \",{\"text\":\"Jooob\",\"bold\":true},\".\"]}";
+        if (!"Jooob".equals(Book.nickedAs(Collections.singletonList(done)))) fail("closing book: " + Book.nickedAs(Collections.singletonList(done)));
+        if (Book.nickedAs(Collections.singletonList(page)) != null || Book.nickedAs(null) != null) fail("not a closing book");
+        if (!NickRollerPlugin.shortReason("You are sending commands too fast! Please slow down.").equals("Hypixel asked to slow down")) fail("short reason");
+        checks += 11;
     }
 
     private static void history() throws Exception {

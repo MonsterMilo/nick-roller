@@ -34,19 +34,23 @@ import prism.api.settings.Setting;
  * Nick Roller: asks Hypixel for random nicks one after another (/nick help setrandom), reads each
  * name from the book Hypixel opens, and claims the first one that passes your filters
  * (/nick actuallyset). It only runs after you start it, and stops on a claim, a server change, a
- * disconnect, its roll limit, or three failed rolls in a row. Everything here runs on the client
- * thread except the packet handler, which only hands over to it.
+ * disconnect, its roll limit, three failed rolls in a row, or five slow downs from Hypixel.
+ * Everything here runs on the client thread except the packet handler, which only hands over to it.
  */
 public final class NickRollerPlugin implements Plugin {
     /** Hypixel's lines while it makes a name: hidden while rolling. */
     private static final Pattern WORKING = Pattern.compile("^(Generating a unique random name|Processing request)\\. Please wait", Pattern.CASE_INSENSITIVE);
-    private static final Pattern NICKED = Pattern.compile("^You are (?:now|already) nicked as ([A-Za-z0-9_]{1,16})!");
+    private static final Pattern NICKED = Pattern.compile("^You are (?:now|already) nicked as ([A-Za-z0-9_]{1,16})\\b");
     /** Hypixel turning a roll down. */
     private static final Pattern REFUSED = Pattern.compile("^(Command Failed: This command is on cooldown|You are sending commands too fast|"
             + "You can't use this command|You must be in a lobby|You do not have permission|Unknown command)", Pattern.CASE_INSENSITIVE);
     /** A roll whose book doesn't come in this long failed. */
     private static final long BOOK_WAIT = Long.getLong("nickroller.bookWait", 5000L);
     private static final int FAILS_TO_STOP = 3;
+    /** Hypixel turning rolls down this often in one run (slow down, cooldown) stops it. */
+    private static final int REFUSALS_TO_STOP = 5;
+    /** The longest wait between rolls after Hypixel asks to slow down. */
+    private static final long MAX_BACKOFF = 30000L;
     /** A claim Hypixel doesn't confirm in this long didn't work. */
     private static final long CLAIM_WAIT = Long.getLong("nickroller.claimWait", 15000L);
 
@@ -61,9 +65,13 @@ public final class NickRollerPlugin implements Plugin {
 
     // the run (client thread only)
     private boolean rolling, waiting;
-    private int rolls, fails;
-    private long startedAt, sentAt, nextAt;
+    private int rolls, fails, refusals;
+    private long startedAt, sentAt, nextAt, endedAt;
+    /** Until when a book that comes in late (after its roll timed out) is still hidden and ignored. */
+    private long lateUntil;
     private String last, lastProblem;
+    /** The last server line since this roll went out: the likely reason when no book comes back. */
+    private String lastServerLine;
     /** A match waiting for Claim or Skip (Ask first), or one being claimed. */
     private Book.Offer asking, claiming;
     private String askingWhy;
@@ -87,7 +95,7 @@ public final class NickRollerPlugin implements Plugin {
         Section r = ctx.settings().section("rolling", "Rolling");
         askFirst = r.toggle("askFirst", "Ask first", true).describe("Asks before claiming a name, with Claim and Skip buttons");
         gap = r.slider("gap", "Seconds between rolls", 2, 1, 10).describe("How long to wait between two random names");
-        stopAfter = r.slider("stopAfter", "Stop after", 500, 50, 2000).describe("Stops after this many rolls without a claim");
+        stopAfter = r.slider("stopAfter", "Rolls before stopping", 500, 50, 2000).describe("Stops after this many rolls without a claim");
         hideBook = r.toggle("hideBook", "Hide the book", true).describe("Hides Hypixel's nick book and its wait lines while rolling");
 
         Section f = ctx.settings().section("filters", "Filters");
@@ -105,7 +113,7 @@ public final class NickRollerPlugin implements Plugin {
 
         ctx.commands().register(Command.builder("nickroll")
                 .description("Rolls random nicks until one passes your filters")
-                .usage("[status | test <name> | history | claim | skip]")
+                .usage("[stop | status | test <name> | history | claim | skip]")
                 .executes(this::command)
                 .build());
         ctx.events().on(PacketReceiveEvent.class, this::packet);
@@ -117,6 +125,7 @@ public final class NickRollerPlugin implements Plugin {
 
     @Override
     public void onDisable() {
+        if (rolling || asking != null) ctx.game().say("Nick Roller stopped (turned off).");
         rolling = false;
         expectBook = false;
     }
@@ -138,7 +147,7 @@ public final class NickRollerPlugin implements Plugin {
                 status();
                 break;
             case "test":
-                if (args.size() < 2) throw new CommandException("Usage: /nickroll test <name>");
+                if (args.size() < 2) throw CommandException.usage();
                 Filters.Verdict v = filters.check(args.get(1), config());
                 ctx.game().say(Style.VALUE + args.get(1) + Style.TEXT + (v.accepted ? " would be claimed" : " wouldn't be claimed")
                         + Style.DASH + (v.accepted ? Style.GOOD : Style.BAD) + v.reason);
@@ -153,13 +162,15 @@ public final class NickRollerPlugin implements Plugin {
                 skip();
                 break;
             default:
-                throw new CommandException("Usage: /nickroll [status | test <name> | history | claim | skip]");
+                throw CommandException.usage();
         }
     }
 
     private void start() throws CommandException {
+        if (claiming != null) throw new CommandException("Claiming " + claiming.name + ", wait a moment");
         Location loc = ctx.hypixel().location();
-        if (loc == null) throw new CommandException("Nick Roller works on Hypixel only");
+        if (loc == null) throw new CommandException(ctx.hypixel().connected()
+                ? "Hypixel hasn't said where you are yet, try again in a moment" : "Nick Roller works on Hypixel only");
         if (loc.lobby() == null) throw new CommandException("Go to a lobby first: Hypixel only lets you nick in lobbies");
         Filters.Config c = config();
         if (!Filters.anyOn(c)) throw new CommandException("Every filter is off: turn one on first");
@@ -167,6 +178,8 @@ public final class NickRollerPlugin implements Plugin {
         waiting = false;
         rolls = 0;
         fails = 0;
+        refusals = 0;
+        endedAt = 0;
         last = null;
         lastProblem = null;
         startedAt = System.currentTimeMillis();
@@ -178,6 +191,7 @@ public final class NickRollerPlugin implements Plugin {
     /** Stops for good: the run's over (claimed, stopped, a limit). */
     private void stop(String why, boolean say) {
         boolean was = rolling || asking != null;
+        if (was) endedAt = System.currentTimeMillis();
         rolling = false;
         waiting = false;
         expectBook = false;
@@ -223,8 +237,10 @@ public final class NickRollerPlugin implements Plugin {
     private void sendClaim(Book.Offer o, String why) {
         claiming = o;
         rolling = false;
+        waiting = false;
         claimWhy = why;
         claimSentAt = System.currentTimeMillis();
+        expectBook = true;   // Hypixel may confirm with a book ("You are now nicked as ...")
         ctx.game().sendChat(o.claim);
     }
 
@@ -241,11 +257,13 @@ public final class NickRollerPlugin implements Plugin {
         if (!c.contains.isEmpty()) on.append(", contains ").append(String.join("/", c.contains));
         if (!c.startsWith.isEmpty()) on.append(", starts with ").append(String.join("/", c.startsWith));
         if (!c.endsWith.isEmpty()) on.append(", ends with ").append(String.join("/", c.endsWith));
-        String state = asking != null ? "waiting for Claim or Skip on " + Style.VALUE + asking.name + Style.TEXT
+        boolean active = rolling || asking != null || claiming != null;
+        String state = claiming != null ? "claiming " + Style.VALUE + claiming.name + Style.TEXT
+                : asking != null ? "waiting for Claim or Skip on " + Style.VALUE + asking.name + Style.TEXT
                 : rolling ? "rolling" : "not rolling";
-        ctx.game().say("Nick Roller" + Style.SEP + state + ", " + Style.NUMBER + rolls + Style.TEXT + " rolls"
-                + (startedAt > 0 && (rolling || asking != null) ? " in " + took() : "")
-                + (last != null ? ", last " + Style.VALUE + last : ""));
+        String run = active ? ", " + Style.NUMBER + rolls + Style.TEXT + " rolls in " + took()
+                : startedAt > 0 ? ", last run " + Style.NUMBER + rolls + Style.TEXT + " rolls in " + duration(endedAt - startedAt) : "";
+        ctx.game().say("Nick Roller" + Style.SEP + state + run + (last != null ? ", last name " + Style.VALUE + last : ""));
         ctx.game().say("Filters on: " + Style.VALUE + (on.length() == 0 ? "none" : on.substring(2))
                 + (c.never.isEmpty() ? "" : Style.TEXT + ", never " + Style.VALUE + String.join("/", c.never)));
         if (lastProblem != null) ctx.game().say("Last problem: " + Style.BAD + lastProblem);
@@ -257,7 +275,8 @@ public final class NickRollerPlugin implements Plugin {
             ctx.game().say("No names claimed yet.");
             return;
         }
-        ctx.game().say("Claimed names, newest first:");
+        ctx.game().say("Claimed names, newest first");
+        ctx.game().chat(Style.RULE);
         for (int i = 0; i < list.size(); i++) {
             History.Entry e = list.get(i);
             ctx.game().chat(Style.row(Style.VALUE + e.name + Style.DASH + e.rolls + " rolls, "
@@ -272,26 +291,35 @@ public final class NickRollerPlugin implements Plugin {
         if (claiming != null && now - claimSentAt >= CLAIM_WAIT) {
             Book.Offer o = claiming;
             claiming = null;
+            expectBook = false;
+            endedAt = now;
             stop("stopped", false);
-            ctx.game().say(Style.BAD + "Hypixel didn't confirm " + Style.VALUE + o.name + Style.BAD + ", so it may not be yours."
-                    + Style.TEXT + " " + Style.VALUE + "/nickroll" + Style.TEXT + " to roll again.");
+            ctx.game().say(Style.WARN + "Couldn't confirm " + Style.VALUE + o.name + Style.TEXT + ". Check " + Style.VALUE + "/nick"
+                    + Style.TEXT + " before rolling again.");
             return;
         }
+        if (expectBook && !rolling && claiming == null && now >= lateUntil) expectBook = false;
         if (!rolling || ctx.game().player() == null) return;
         if (waiting) {
             if (now - sentAt < BOOK_WAIT) return;
             waiting = false;
-            expectBook = false;
-            failed("no book came back");
+            lateUntil = now + BOOK_WAIT;   // keep hiding a late book, and don't send the next roll on top of it
+            failed(lastServerLine != null ? lastServerLine : "no book came back");
             return;
         }
-        if (now < nextAt) return;
+        if (now < nextAt || now < lateUntil) return;
+        expectBook = false;
         if (rolls >= stopAfter.get()) {
             stop("stopped at its limit", true);
             return;
         }
+        if (!Filters.anyOn(config())) {
+            stop("stopped (every filter is off)", true);
+            return;
+        }
         waiting = true;
         expectBook = true;
+        lastServerLine = null;
         sentAt = now;
         nextAt = now + gap.get() * 1000L;
         ctx.game().sendChat("/nick help setrandom");
@@ -300,26 +328,54 @@ public final class NickRollerPlugin implements Plugin {
     private void failed(String problem) {
         lastProblem = problem;
         if (++fails >= FAILS_TO_STOP) {
-            stop("stopped (" + problem + ", " + FAILS_TO_STOP + " times in a row)", true);
+            stop("stopped (" + shortReason(problem) + ", " + FAILS_TO_STOP + " times in a row)", true);
         }
+    }
+
+    /** Hypixel turned a roll down: wait longer before the next one, and stop if it keeps happening. */
+    private void refused(String line) {
+        lastProblem = line;
+        if (++refusals >= REFUSALS_TO_STOP) {
+            stop("stopped (" + shortReason(line) + ", " + REFUSALS_TO_STOP + " times)", true);
+            return;
+        }
+        long wait = Math.min(MAX_BACKOFF, gap.get() * 1000L << refusals);
+        nextAt = System.currentTimeMillis() + wait;
+        failed(line);
+    }
+
+    /** A few words for a stop line; the whole line stays in /nickroll status. */
+    static String shortReason(String problem) {
+        String p = problem.toLowerCase(Locale.ROOT);
+        if (p.contains("cooldown") || p.contains("too fast") || p.contains("slow down")) return "Hypixel asked to slow down";
+        if (p.contains("lobby")) return "not in a lobby";
+        if (p.contains("permission") || p.contains("can't use") || p.contains("unknown command") || p.contains("rank"))
+            return "Hypixel won't let you use /nick";
+        return problem.length() > 40 ? problem.substring(0, 37) + "..." : problem;
     }
 
     /** Network thread: the nick book opening. Hidden if asked, read on the client thread. */
     private void packet(PacketReceiveEvent e) {
         if (!expectBook || !"S3FPacketCustomPayload".equals(e.name())) return;
         if (!"MC|BOpen".equals(channel(e.packet()))) return;
-        expectBook = false;
         if (hideBook.get()) e.cancel();
         // the book reached your hand just before this packet; the game handles that first
         ctx.scheduler().runOnClientThread(this::bookOpened);
     }
 
     private void bookOpened() {
-        if (!rolling || !waiting) return;
-        waiting = false;
         LocalPlayer me = ctx.game().player();
         Item held = me == null ? null : me.heldItem();
-        Book.Offer offer = held == null || !"minecraft:written_book".equals(held.id()) ? null : Book.read(held.pages());
+        List<String> pages = held == null || !"minecraft:written_book".equals(held.id()) ? null : held.pages();
+        if (claiming != null) {
+            String name = Book.nickedAs(pages);
+            if (name != null) confirmed(name);
+            return;
+        }
+        if (!rolling || !waiting) return;   // a late book: hidden, and not read as the next roll's
+        waiting = false;
+        expectBook = false;
+        Book.Offer offer = Book.read(pages);
         if (offer == null) {
             failed("couldn't read a name from the book");
             return;
@@ -329,15 +385,17 @@ public final class NickRollerPlugin implements Plugin {
         last = offer.name;
         Filters.Verdict v = filters.check(offer.name, config());
         if (!v.accepted) return;
+        found.send(offer.name, v.reason);
         if (askFirst.get() && !(v.legacy && legacyNow.get())) {
             rolling = false;
             asking = offer;
             askingWhy = v.reason;
-            found.send(offer.name, "(" + v.reason + ")");
             ctx.game().say("Found " + Style.VALUE + offer.name + Style.TEXT + " (" + v.reason + ")",
-                    "§7Roll " + rolls + ", " + took() + "\n§7Claim takes it, Skip rolls on.",
-                    Button.of("§a[Claim]", "§7Click to claim §f" + offer.name, "/nickroll claim"),
-                    Button.of("§c[Skip]", "§7Click to keep rolling", "/nickroll skip"));
+                    Style.VALUE + offer.name + "\n" + Style.HOVER_RULE + "\n" + Style.TEXT + "Matched: " + Style.VALUE + v.reason
+                            + "\n" + Style.TEXT + "Roll: " + Style.NUMBER + rolls + "\n" + Style.TEXT + "Time: " + Style.NUMBER + took()
+                            + "\n\n" + Style.TEXT + "Claim takes it, Skip rolls on",
+                    Button.of("§a[Claim]", Style.TEXT + "Click to claim " + Style.VALUE + offer.name, "/nickroll claim"),
+                    Button.of("§c[Skip]", Style.TEXT + "Click to keep rolling", "/nickroll skip"));
             return;
         }
         ctx.game().say("Found " + Style.VALUE + offer.name + Style.TEXT + " (" + v.reason + "), claiming it.");
@@ -353,21 +411,32 @@ public final class NickRollerPlugin implements Plugin {
         }
         Matcher m = NICKED.matcher(line);
         if (m.find() && claiming != null && System.currentTimeMillis() - claimSentAt < CLAIM_WAIT) {
-            Book.Offer o = claiming;
-            claiming = null;
-            long ms = System.currentTimeMillis() - startedAt;
-            history.add(m.group(1), rolls, ms, claimWhy == null ? "" : claimWhy);
-            stop("done", false);
-            ctx.game().say("Nicked as " + Style.GOOD + m.group(1) + Style.TEXT + " after " + Style.NUMBER + rolls
-                    + Style.TEXT + " rolls (" + duration(ms) + ").");
-            if (!o.name.equalsIgnoreCase(m.group(1))) ctx.log().info("claimed " + o.name + " but Hypixel says " + m.group(1));
+            confirmed(m.group(1));
             return;
         }
-        if (rolling && waiting && REFUSED.matcher(line).find()) {
+        if (!rolling || !waiting) return;
+        if (REFUSED.matcher(line).find()) {
             waiting = false;
             expectBook = false;
-            failed(line);
+            refused(line);
+        } else if (e.type() == ChatReceiveEvent.Type.SYSTEM && !line.isEmpty() && !line.contains(": ") && !WORKING.matcher(line).find()) {
+            lastServerLine = line;
         }
+    }
+
+    /** Hypixel says the claim worked: in chat or in its closing book. */
+    private void confirmed(String name) {
+        Book.Offer o = claiming;
+        claiming = null;
+        long now = System.currentTimeMillis(), ms = now - startedAt;
+        endedAt = now;
+        lateUntil = now + BOOK_WAIT;   // Hypixel's closing book may still come: keep it hidden
+        history.add(name, rolls, ms, claimWhy == null ? "" : claimWhy);
+        stop("done", false);
+        expectBook = true;   // until lateUntil
+        ctx.game().say("Nicked as " + Style.GOOD + name + Style.TEXT + " after " + Style.NUMBER + rolls
+                + Style.TEXT + " rolls (" + duration(ms) + ").");
+        if (!o.name.equalsIgnoreCase(name)) ctx.log().info("claimed " + o.name + " but Hypixel says " + name);
     }
 
     // ------------------------------------------------------------------ bits
