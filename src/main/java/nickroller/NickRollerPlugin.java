@@ -49,6 +49,8 @@ public final class NickRollerPlugin implements Plugin {
     private static final int FAILS_TO_STOP = 3;
     /** Hypixel turning rolls down this often in one run (slow down, cooldown) stops it. */
     private static final int REFUSALS_TO_STOP = 5;
+    /** Books without a name in a row before stopping (each waits longer). */
+    private static final int MISSES_TO_STOP = 5;
     /** The longest wait between rolls after Hypixel asks to slow down. */
     private static final long MAX_BACKOFF = 30000L;
     /** A claim Hypixel doesn't confirm in this long didn't work. */
@@ -65,7 +67,7 @@ public final class NickRollerPlugin implements Plugin {
 
     // the run (client thread only)
     private boolean rolling, waiting;
-    private int rolls, fails, refusals;
+    private int rolls, fails, refusals, misses;
     private long startedAt, sentAt, nextAt, endedAt;
     /** Until when a book that comes in late (after its roll timed out) is still hidden and ignored. */
     private long lateUntil;
@@ -179,6 +181,7 @@ public final class NickRollerPlugin implements Plugin {
         rolls = 0;
         fails = 0;
         refusals = 0;
+        misses = 0;
         endedAt = 0;
         last = null;
         lastProblem = null;
@@ -332,6 +335,16 @@ public final class NickRollerPlugin implements Plugin {
         }
     }
 
+    /** A book with no name in it: wait longer each time (Hypixel slowing you down), and stop if it keeps coming. */
+    private void unreadable(String problem) {
+        lastProblem = problem;
+        if (++misses >= MISSES_TO_STOP) {
+            stop("stopped (" + shortReason(problem) + ", " + MISSES_TO_STOP + " times in a row)", true);
+            return;
+        }
+        nextAt = System.currentTimeMillis() + Math.min(MAX_BACKOFF, gap.get() * 1000L << misses);
+    }
+
     /** Hypixel turned a roll down: wait longer before the next one, and stop if it keeps happening. */
     private void refused(String line) {
         lastProblem = line;
@@ -377,10 +390,15 @@ public final class NickRollerPlugin implements Plugin {
         expectBook = false;
         Book.Offer offer = Book.read(pages);
         if (offer == null) {
-            failed("couldn't read a name from the book");
+            // not a name: most likely Hypixel saying to wait. Say what it said, and back off like a refusal
+            String said = Book.text(pages);
+            ctx.log().info(pages == null ? "book opened but no written book in hand (held: " + (held == null ? "nothing" : held.id()) + ")"
+                    : "book without a name: " + (said.length() > 300 ? said.substring(0, 300) + "..." : said));
+            unreadable(said.isEmpty() ? "couldn't read a name from the book" : "Hypixel's book: " + said);
             return;
         }
         fails = 0;
+        misses = 0;
         rolls++;
         last = offer.name;
         Filters.Verdict v = filters.check(offer.name, config());

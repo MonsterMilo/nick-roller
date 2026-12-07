@@ -87,6 +87,23 @@ final class Book {
         return m.find() ? m.group(1) : null;
     }
 
+    /** All the book's text, plain and on one line (for the log and stop lines when it offers no name). */
+    static String text(List<String> pages) {
+        if (pages == null) return "";
+        List<String> texts = new ArrayList<>(), clicks = new ArrayList<>();
+        for (String page : pages) {
+            if (page == null) continue;
+            String t = page.trim();
+            try {
+                if (t.startsWith("{") || t.startsWith("[") || t.startsWith("\"")) walk(Json.parse(t), texts, clicks);
+                else texts.add(t);
+            } catch (RuntimeException e) {
+                texts.add(t);
+            }
+        }
+        return plain(String.join("", texts)).replaceAll("\\s+", " ").trim();
+    }
+
     /** Words of the book's own text, never offered as names when there's no button to go by. */
     private static final List<String> COMMON = java.util.Arrays.asList("the", "you", "your", "use", "name", "names",
             "click", "here", "try", "again", "random", "nick", "nickname", "generated", "for", "and", "this", "that",

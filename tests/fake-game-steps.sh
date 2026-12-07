@@ -107,6 +107,18 @@ say "/nickroll"
 wait_sent 12 "$ROLL"
 say "/nickroll"
 wait_for "$O" "Nick Roller stopped after"
+# a book with no name (Hypixel saying to wait): logged, the next roll waits longer, it keeps rolling
+say "/nickroll"
+wait_sent 13 "$ROLL"
+flag book '{"text":"","extra":["Please wait before ",{"text":"generating","bold":true}," another name!"]}'
+wait_for "$L" "book without a name: Please wait before generating another name!"
+sleep 1.4
+[ "$(sent "$ROLL")" = 13 ] || fail "didn't wait longer after a book with no name"
+wait_sent 14 "$ROLL"
+say "/nickroll status"
+wait_for "$O" "Last problem: §cHypixel's book: Please wait before generating"
+say "/nickroll"
+wait_for "$O" "Nick Roller stopped after"
 grep -q "ERROR.*nick-roller\|Exception.*nickroller" "$L" && fail "errors: $(grep -n 'nick-roller\|nickroller' "$L" | tail -5)"
 echo "ok  stops after 3 failed rolls, an unconfirmed claim, stop by hand, no errors"
 echo "NICK ROLLER PASSED"
