@@ -29,7 +29,7 @@ You need a rank that can use `/nick` on Hypixel (MVP++ or YouTube), and you have
 
 It stops when it claims a name, when you change server or disconnect, after its roll limit, after
 three rolls in a row with no book, after five books in a row with no name in them, or after Hypixel
-asks it to slow down five times (it waits longer after each of those). What a nameless book said goes
+asks it to slow down three times in a row or five times in one run (it waits longer after each). What a nameless book said goes
 in Prism's log and `/nickroll status`. A name waiting for Claim or Skip waits until you click one (changing
 server or disconnecting drops it).
 
