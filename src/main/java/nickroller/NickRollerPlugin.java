@@ -96,7 +96,7 @@ public final class NickRollerPlugin implements Plugin {
 
         Section r = ctx.settings().section("rolling", "Rolling");
         askFirst = r.toggle("askFirst", "Ask first", true).describe("Asks before claiming a name, with Claim and Skip buttons");
-        gap = r.slider("gap", "Seconds between rolls", 2, 1, 10).describe("How long to wait between two random names");
+        gap = r.slider("gap", "Seconds between rolls", 2, 1, 10).describe("Wait between rolls");
         stopAfter = r.slider("stopAfter", "Rolls before stopping", 500, 50, 2000).describe("Stops after this many rolls without a claim");
         hideBook = r.toggle("hideBook", "Hide the book", true).describe("Hides Hypixel's nick book and its wait lines while rolling");
 
@@ -109,7 +109,7 @@ public final class NickRollerPlugin implements Plugin {
         contains = f.text("contains", "Contains", "").describe("Names containing any of these words, comma separated");
         startsWith = f.text("startsWith", "Starts with", "").describe("Names starting with any of these words, comma separated");
         endsWith = f.text("endsWith", "Ends with", "").describe("Names ending with any of these words, comma separated");
-        never = f.text("never", "Never contains", "").describe("Names with any of these words are skipped, even if a filter matched");
+        never = f.text("never", "Never contains", "").describe("Skips names with any of these words");
 
         found = ctx.alerts().kind("found", "Name found", 0xFFFF55FF, Route.CARD, Route.SOUND);
 
@@ -173,7 +173,7 @@ public final class NickRollerPlugin implements Plugin {
         Location loc = ctx.hypixel().location();
         if (loc == null) throw new CommandException(ctx.hypixel().connected()
                 ? "Hypixel hasn't said where you are yet, try again in a moment" : "Nick Roller works on Hypixel only");
-        if (loc.lobby() == null) throw new CommandException("Go to a lobby first: Hypixel only lets you nick in lobbies");
+        if (loc.lobby() == null) throw new CommandException("Go to a lobby first");
         Filters.Config c = config();
         if (!Filters.anyOn(c)) throw new CommandException("Every filter is off: turn one on first");
         rolling = true;
